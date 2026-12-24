@@ -81,6 +81,22 @@ async function getCard(id) {
   return sbRow(rows[0] || null);
 }
 
+function cardVisitEvents(events = {}) {
+  const currentTotal = Number(events.total_visit);
+  const legacyVisits = Number(events.nfc_visit || 0) + Number(events.qr_visit || 0);
+  const currentRedirects = Number(events.review_redirect);
+
+  return {
+    ...events,
+    total_visit: (Number.isFinite(currentTotal) ? currentTotal : legacyVisits) + 1,
+    review_redirect: (Number.isFinite(currentRedirects) ? currentRedirects : 0) + 1
+  };
+}
+
+async function recordCardVisit(id, events) {
+  await patchCard(id, { events: cardVisitEvents(events) });
+}
+
 async function patchCard(id, updates) {
   let response;
 

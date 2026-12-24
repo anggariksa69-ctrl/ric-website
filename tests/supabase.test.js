@@ -16,7 +16,7 @@ function loadApi(fetch, logs = []) {
     const SB_URL = 'https://bkxkyozktajudqaspyxf.supabase.co';
     const SB_KEY = 'unit-test-key';
     ${source}
-    globalThis.api = { getCardStatus, getCard, cardApiErrorMessage };
+    globalThis.api = { getCardStatus, getCard, recordCardVisit, cardApiErrorMessage };
   `, context);
   return context.api;
 }
@@ -69,4 +69,25 @@ test('card detail query explicitly lists required fields', async () => {
 
   await api.getCard('RIC-00001');
   assert.equal(new URL(requestUrl).searchParams.get('select'), 'card_id,status,phone,address,google_review_url,pin,events');
+});
+
+test('card visits increment the combined total and preserve other event counts', async () => {
+  let requestBody;
+  const api = loadApi(async (url, options) => {
+    requestBody = JSON.parse(options.body);
+    return { ok: true };
+  });
+
+  await api.recordCardVisit('RIC-00001', {
+    nfc_visit: 3,
+    qr_visit: 2,
+    review_redirect: 4
+  });
+
+  assert.deepEqual(requestBody.events, {
+    nfc_visit: 3,
+    qr_visit: 2,
+    review_redirect: 5,
+    total_visit: 6
+  });
 });
