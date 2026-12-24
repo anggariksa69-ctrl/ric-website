@@ -8,6 +8,14 @@ function showLoading() {
   setApp(layout('<main class="page"><div class="container" style="min-height:55vh;display:grid;place-items:center;text-align:center"><p style="color:var(--muted);font-size:18px">⏳ Memuat halaman...</p></div></main>'));
 }
 
+function showCardError(message) {
+  setApp(layout(`<main class="page"><div class="container center"><div class="error">${esc(message)}</div></div></main>`));
+}
+
+function appPath(path) {
+  return `${window.RIC_BASE_PATH || ''}${path}`;
+}
+
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
 }
@@ -44,18 +52,39 @@ async function openCard() {
   const id = document.getElementById("cardInput").value.trim().toUpperCase(), msg = document.getElementById("manageMsg");
   if (!id) { msg.innerHTML = '<div class="error">Masukkan Card ID terlebih dahulu.</div>'; return; }
   msg.innerHTML = '<p class="muted" style="padding:10px 0;font-size:13px">⏳ Memeriksa kartu...</p>';
-  const card = await getCard(id);
-  if (!card) { msg.innerHTML = '<div class="error">Card ID tidak ditemukan.</div>'; return; }
-  if (card.status === "inactive") { location.href = "/aktivasi/" + encodeURIComponent(id); return; }
+  let card;
+  try {
+    card = await getCardStatus(id);
+  } catch (error) {
+    msg.innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
+    return;
+  }
+  if (!card) { msg.innerHTML = `<div class="error">${esc(cardNotFoundMessage())}</div>`; return; }
+  if (card.status === "inactive") { location.href = appPath("/aktivasi/" + encodeURIComponent(id)); return; }
+  let cardDetails;
+  try {
+    cardDetails = await getCard(id);
+  } catch (error) {
+    msg.innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
+    return;
+  }
+  if (!cardDetails) { msg.innerHTML = `<div class="error">${esc(cardNotFoundMessage())}</div>`; return; }
   const pin = prompt("Masukkan PIN kartu RIC:");
   if (pin === null) return;
-  if (pin === card.pin) { sessionStorage.setItem("ric_auth_" + id, "1"); location.href = "/dashboard/" + encodeURIComponent(id); }
+  if (pin === cardDetails.pin) { sessionStorage.setItem("ric_auth_" + id, "1"); location.href = appPath("/dashboard/" + encodeURIComponent(id)); }
   else msg.innerHTML = '<div class="error">PIN salah.</div>';
 }
 
 async function activate(id) {
-  showLoading(); const card = await getCard(id);
-  if (!card) { setApp(layout(`<main class="page"><div class="container center"><div class="error">Kartu tidak ditemukan.</div></div></main>`)); return; }
+  showLoading();
+  let card;
+  try {
+    card = await getCard(id);
+  } catch (error) {
+    showCardError(cardApiErrorMessage(error));
+    return;
+  }
+  if (!card) { showCardError(cardNotFoundMessage()); return; }
   setApp(layout(`<main class="page"><div class="container center"><h1 class="page-title">Aktivasi Kartu</h1><p class="page-sub">Aktifkan <b>${esc(id)}</b> dan hubungkan dengan Google Review bisnis Anda.</p><div class="panel"><div class="field"><label>Nomor WhatsApp</label><input id="phone" placeholder="+62..."></div><div class="field"><label>🔍 Cari Toko atau Tempel Link Google Maps <span style="font-weight:400;color:var(--muted)"></span></label><div class="search-row"><input id="placeSearch" placeholder="Contoh: coffe jogja ATAU https://maps.app.goo.gl/..."><button class="btn btn-secondary" onclick="searchPlace('placeSearch','placeResults','review')">Cari / Konversi</button></div><div id="placeResults" class="place-results"></div><div class="field" style="margin-top:12px"><label>URL Google Review</label><input id="review" placeholder="Akan terisi otomatis atau paste link Google Maps di sini" oninput="handleReviewPaste(this, 'actMsg')"></div></div><div class="field"><label>PIN (minimal 4 digit)</label><input id="pin" type="password" inputmode="numeric" maxlength="12"></div><div class="field"><label>Konfirmasi PIN</label><input id="pin2" type="password" inputmode="numeric" maxlength="12"></div><button class="btn btn-primary" style="width:100%" onclick="doActivate('${esc(id)}')">Aktifkan Kartu</button><div id="actMsg"></div></div></div></div></main>`));
 }
 
@@ -64,13 +93,18 @@ async function doActivate(id) {
   if (!review || pin.length < 4 || pin !== pin2) { msg.innerHTML = '<div class="error">Pastikan URL review terisi, PIN minimal 4 digit dan konfirmasi cocok.</div>'; return; }
   try { new URL(review) } catch (e) { msg.innerHTML = '<div class="error">Google Review URL tidak valid.</div>'; return; }
   msg.innerHTML = '<p class="muted" style="padding:10px 0;font-size:13px">⏳ Mengaktifkan kartu...</p>';
-  await patchCard(id, {
-    status: "active",
-    phone: phone,
-    google_review_url: review,
-    pin: pin,
-    activated_at: new Date().toISOString()
-  });
+  try {
+    await patchCard(id, {
+      status: "active",
+      phone: phone,
+      google_review_url: review,
+      pin: pin,
+      activated_at: new Date().toISOString()
+    });
+  } catch (error) {
+    msg.innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
+    return;
+  }
   msg.innerHTML = '<div class="success">Kartu berhasil diaktifkan! Mengarahkan ke halaman Google Review...</div>';
   sessionStorage.setItem("ric_auth_" + id, "1");
   setTimeout(() => {
@@ -79,57 +113,102 @@ async function doActivate(id) {
 }
 
 async function dashboard(id) {
-  showLoading(); const card = await getCard(id);
-  if (!card) { setApp(layout(`<main class="page"><div class="container center"><div class="error">Kartu tidak ditemukan.</div></div></main>`)); return; }
+  showLoading();
+  let card;
+  try {
+    card = await getCard(id);
+  } catch (error) {
+    showCardError(cardApiErrorMessage(error));
+    return;
+  }
+  if (!card) { showCardError(cardNotFoundMessage()); return; }
   if (sessionStorage.getItem("ric_auth_" + id) !== "1") { setApp(layout(`<main class="page"><div class="container center"><div class="panel"><h2>Akses dilindungi PIN</h2><p class="muted">Masukkan PIN untuk mengakses dashboard.</p><div class="field"><label>PIN</label><input id="dashPin" type="password"></div><button class="btn btn-primary" style="width:100%" onclick="unlockDashboard('${esc(id)}')">Masuk</button><div id="dashMsg"></div></div></div></main>`)); return; }
-  const url = location.origin + "/c/" + encodeURIComponent(id);
+  const url = location.origin + appPath("/c/" + encodeURIComponent(id));
   const qr = "https://api.qrserver.com/v1/create-qr-code/?size=500x500&data=" + encodeURIComponent(url);
   setApp(layout(`<main class="page"><div class="container"><div style="display:flex;justify-content:space-between;gap:20px;align-items:flex-start;flex-wrap:wrap"><div><h1 class="page-title">Dashboard Kartu</h1><p class="page-sub">Kartu <b>${esc(id)}</b> aktif dan siap dipakai.</p></div><button class="btn btn-secondary" onclick="resetCard('${esc(id)}')">Reset Kartu</button></div><div class="dashboard-grid"><div class="stat">Total Interaksi<b>${(card.events?.nfc_visit || 0) + (card.events?.qr_visit || 0)}</b><span class="muted">NFC + QR</span></div><div class="stat">NFC Tap<b>${card.events?.nfc_visit || 0}</b><span class="muted">Tiap kunjungan</span></div><div class="stat">QR Scan<b>${card.events?.qr_visit || 0}</b><span class="muted">Tiap kunjungan</span></div></div><div class="manage-grid"><div class="panel"><h3>Informasi Kontak</h3><div class="field"><label>WhatsApp</label><input id="dPhone" value="${esc(card.phone)}"></div><button class="btn btn-primary" onclick="saveBusiness('${esc(id)}')">Simpan</button><div id="saveMsg"></div></div><div class="panel"><h3>Google Review</h3><div class="field"><label>🔍 Cari Toko atau Tempel Link Google Maps</label><div class="search-row"><input id="dPlaceSearch" placeholder="Nama toko ATAU https://maps.app.goo.gl/..."><button class="btn btn-secondary" onclick="searchPlace('dPlaceSearch','dPlaceResults','dReview')">Cari / Konversi</button></div><div id="dPlaceResults" class="place-results"></div><div class="field" style="margin-top:12px"><label>URL Review</label><input id="dReview" value="${esc(card.googleReviewUrl)}" oninput="handleReviewPaste(this, 'reviewMsg')"></div><button class="btn btn-primary" onclick="saveReview('${esc(id)}')">Simpan URL</button><div id="reviewMsg"></div></div></div><div class="panel"><h3>Keamanan</h3><div class="field"><label>PIN Lama</label><input id="oldPin" type="password"></div><div class="field"><label>PIN Baru</label><input id="newPin" type="password"></div><div class="field"><label>Konfirmasi PIN Baru</label><input id="newPin2" type="password"></div><button class="btn btn-primary" onclick="changePin('${esc(id)}')">Ubah PIN</button><div id="secMsg"></div></div><div class="panel"><h3>QR Code</h3><div class="qr"><img src="${qr}" alt="QR Code Kartu RIC"></div><p class="muted" style="text-align:center">URL kartu: <b>${esc(url)}</b></p></div></div></div></main>`));
 }
 
 async function saveBusiness(id) {
   const phone = document.getElementById("dPhone").value.trim(), msg = document.getElementById("saveMsg");
-  await patchCard(id, { phone: phone });
-  msg.innerHTML = '<div class="success">Informasi tersimpan.</div>';
+  try {
+    await patchCard(id, { phone: phone });
+    msg.innerHTML = '<div class="success">Informasi tersimpan.</div>';
+  } catch (error) {
+    msg.innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
+  }
 }
 
 async function saveReview(id) {
   const url = document.getElementById("dReview").value.trim(), m = document.getElementById("reviewMsg");
   try { new URL(url) } catch (e) { m.innerHTML = '<div class="error">URL tidak valid.</div>'; return }
-  await patchCard(id, { google_review_url: url });
-  m.innerHTML = '<div class="success">Google Review URL diperbarui.</div>';
+  try {
+    await patchCard(id, { google_review_url: url });
+    m.innerHTML = '<div class="success">Google Review URL diperbarui.</div>';
+  } catch (error) {
+    m.innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
+  }
 }
 
 async function changePin(id) {
   const old = document.getElementById("oldPin").value, n = document.getElementById("newPin").value, n2 = document.getElementById("newPin2").value, m = document.getElementById("secMsg");
-  const card = await getCard(id);
+  let card;
+  try {
+    card = await getCard(id);
+  } catch (error) {
+    m.innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
+    return;
+  }
   if (!card || old !== card.pin || n.length < 4 || n !== n2) {
     m.innerHTML = '<div class="error">PIN lama salah atau PIN baru tidak valid (min. 4 digit & konfirmasi cocok).</div>';
     return;
   }
-  await patchCard(id, { pin: n });
-  m.innerHTML = '<div class="success">PIN berhasil diubah.</div>';
+  try {
+    await patchCard(id, { pin: n });
+    m.innerHTML = '<div class="success">PIN berhasil diubah.</div>';
+  } catch (error) {
+    m.innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
+  }
 }
 
 async function resetCard(id) {
   if (!confirm("Yakin ingin mereset kartu ini?")) return;
-  await patchCard(id, {
-    status: "inactive",
-    phone: "",
-    address: "",
-    google_review_url: "",
-    pin: ""
-  });
+  try {
+    await patchCard(id, {
+      status: "inactive",
+      phone: "",
+      address: "",
+      google_review_url: "",
+      pin: ""
+    });
+  } catch (error) {
+    alert(cardApiErrorMessage(error));
+    return;
+  }
   sessionStorage.removeItem("ric_auth_" + id);
-  history.pushState(null, '', '/kelola-kartu');
+  history.pushState(null, '', appPath('/kelola-kartu'));
   route();
 }
 
 async function cardPage(id) {
-  showLoading(); const card = await getCard(id);
-  if (!card) { setApp(layout(`<main class="page"><div class="container review-box"><h1>Kartu tidak ditemukan</h1><p class="muted">Periksa kembali QR Code atau NFC kartu RIC Anda.</p><a class="btn btn-primary" href="/kelola-kartu">Kelola kartu</a></div></main>`)); return; }
+  showLoading();
+  let card;
+  try {
+    card = await getCard(id);
+  } catch (error) {
+    showCardError(cardApiErrorMessage(error));
+    return;
+  }
+  if (!card) {
+    setApp(layout(`<main class="page"><div class="container review-box"><h1>Kartu tidak ditemukan / belum terbaca API</h1><p class="muted">${esc(cardNotFoundMessage())}</p><a class="btn btn-primary" href="/kelola-kartu">Kelola kartu</a></div></main>`));
+    return;
+  }
   if (card.status === "inactive") { await activate(id); return; }
-  await patchCard(id, { events: { ...(card.events || {}), review_redirect: (card.events?.review_redirect || 0) + 1 } });
+  let eventErrorMessage = '';
+  try {
+    await patchCard(id, { events: { ...(card.events || {}), review_redirect: (card.events?.review_redirect || 0) + 1 } });
+  } catch (error) {
+    eventErrorMessage = cardApiErrorMessage(error);
+  }
 
   window._currentCard = card;
 
@@ -138,6 +217,7 @@ async function cardPage(id) {
       <div class="container review-box">
         <h1 style="font-size:32px;margin-bottom:8px">Bagaimana Pengalaman Anda?</h1>
         <p class="muted">Berikan penilaian bintang untuk membantu kami meningkatkan kualitas layanan.</p>
+        ${eventErrorMessage ? `<div class="error">${esc(eventErrorMessage)}</div>` : ''}
         
         <div class="star-rating" id="starContainer">
           <span onclick="selectStar(1)" onmouseover="hoverStar(1)" onmouseout="resetStarHover()">★</span>
@@ -229,6 +309,8 @@ function unlockDashboard(id) {
       return;
     }
     document.getElementById('dashMsg').innerHTML = '<div class="error">PIN salah.</div>';
+  }).catch(error => {
+    document.getElementById('dashMsg').innerHTML = `<div class="error">${esc(cardApiErrorMessage(error))}</div>`;
   });
 }
 
@@ -240,7 +322,10 @@ function toggleMenu() {
 }
 
 async function route() {
-  let p = location.pathname.replace(/\/+$/, '') || "/";
+  let p = location.pathname;
+  const basePath = window.RIC_BASE_PATH || '';
+  if (basePath && (p === basePath || p.startsWith(`${basePath}/`))) p = p.slice(basePath.length) || '/';
+  p = p.replace(/\/+$/, '') || "/";
   if (p === "/") setApp(home());
   else if (p === "/kelola-kartu") setApp(manage());
   else if (p === "/bantuan") setApp(help());
@@ -256,7 +341,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest('a');
   if (a && a.getAttribute('href') && a.getAttribute('href').startsWith('/') && !a.getAttribute('target')) {
     e.preventDefault();
-    history.pushState(null, '', a.getAttribute('href'));
+    history.pushState(null, '', appPath(a.getAttribute('href')));
     route();
   }
 });
